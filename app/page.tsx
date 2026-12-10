@@ -3,17 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 // ---------- Types ----------
-type Kind = "habit" | "todo";
-type Tab = Kind | "tasks";
+type Tab = "habit" | "tasks";
 
 type Item = {
   id: string;
-  kind: Kind;
   name: string;
   notes?: string;
   createdAt: string;
   completions: Record<string, true>;          // YYYY-MM-DD, done
-  scheduled?: Record<string, true>;           // YYYY-MM-DD, planned (todos only)
 };
 
 type Task = {
@@ -61,7 +58,17 @@ function loadItems(): Item[] {
     const raw = window.localStorage.getItem(ITEMS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed?.items) ? (parsed.items as Item[]) : [];
+    const list = Array.isArray(parsed?.items) ? parsed.items : [];
+    // Drop legacy to-do items; keep habits (and legacy items without kind).
+    return list
+      .filter((x: any) => x && typeof x.name === "string" && x.kind !== "todo")
+      .map((x: any) => ({
+        id: typeof x.id === "string" ? x.id : Math.random().toString(36).slice(2),
+        name: x.name,
+        notes: typeof x.notes === "string" ? x.notes : "",
+        createdAt: typeof x.createdAt === "string" ? x.createdAt : new Date().toISOString(),
+        completions: x.completions && typeof x.completions === "object" ? x.completions : {},
+      }));
   } catch { return []; }
 }
 function saveItems(items: Item[]) {
@@ -88,7 +95,6 @@ const uid = () =>
     : Math.random().toString(36).slice(2) + Date.now().toString(36));
 
 // ---------- Day-tile state for Tasks ----------
-// Decide the day tile's visual state from its tasks.
 function dayTileState(dayTasks: Task[]): "empty" | "pending" | "partial" | "done" {
   if (dayTasks.length === 0) return "empty";
   const done = dayTasks.filter((t) => t.done).length;
@@ -115,7 +121,7 @@ export default function Page() {
   const [yearView, setYearView] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [openDay, setOpenDay] = useState<string | null>(null); // YYYY-MM-DD for Tasks panel
+  const [openDay, setOpenDay] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -127,32 +133,22 @@ export default function Page() {
   useEffect(() => { if (hydrated) saveItems(items); }, [items, hydrated]);
   useEffect(() => { if (hydrated) saveTasks(tasks); }, [tasks, hydrated]);
 
-  const filtered = useMemo(
-    () => (tab === "tasks" ? [] : items.filter((i) => i.kind === tab)),
-    [items, tab]
-  );
   const selected = useMemo(() => items.find((i) => i.id === selectedId) || null, [items, selectedId]);
 
   useEffect(() => {
     if (tab === "tasks") return;
-    if (selected && selected.kind !== tab) setSelectedId(null);
-  }, [tab, selected]);
+    if (!selectedId && items.length > 0) setSelectedId(items[0].id);
+  }, [items, selectedId, tab]);
 
-  useEffect(() => {
-    if (tab === "tasks") return;
-    if (!selectedId && filtered.length > 0) setSelectedId(filtered[0].id);
-  }, [filtered, selectedId, tab]);
-
-  // ---- Items mutations ----
+  // ---- Habit mutations ----
   function addItem() {
     if (tab === "tasks") return;
     const name = newName.trim();
     if (!name) return;
     const it: Item = {
-      id: uid(), kind: tab, name, notes: "",
+      id: uid(), name, notes: "",
       createdAt: new Date().toISOString(),
       completions: {},
-      ...(tab === "todo" ? { scheduled: {} } : {}),
     };
     setItems((prev) => [it, ...prev]);
     setSelectedId(it.id);
@@ -169,23 +165,13 @@ export default function Page() {
     setItems((prev) => prev.filter((i) => i.id !== id));
     if (selectedId === id) setSelectedId(null);
   }
-  function cycleDate(id: string, key: string) {
+  function toggleDate(id: string, key: string) {
     setItems((prev) =>
       prev.map((i) => {
         if (i.id !== id) return i;
-        if (i.kind === "habit") {
-          const next = { ...i.completions };
-          if (next[key]) delete next[key]; else next[key] = true;
-          return { ...i, completions: next };
-        }
-        const scheduled = { ...(i.scheduled || {}) };
-        const completions = { ...i.completions };
-        const isDone = !!completions[key];
-        const isPlanned = !!scheduled[key];
-        if (!isPlanned && !isDone) scheduled[key] = true;
-        else if (isPlanned && !isDone) completions[key] = true;
-        else { delete scheduled[key]; delete completions[key]; }
-        return { ...i, scheduled, completions };
+        const next = { ...i.completions };
+        if (next[key]) delete next[key]; else next[key] = true;
+        return { ...i, completions: next };
       })
     );
   }
@@ -229,15 +215,13 @@ export default function Page() {
         const rawItems: any[] = Array.isArray(data.items) ? data.items : [];
         const rawTasks: any[] = Array.isArray(data.tasks) ? data.tasks : [];
         const validItems: Item[] = rawItems
-          .filter((x) => x && typeof x.name === "string" && (x.kind === "habit" || x.kind === "todo"))
+          .filter((x) => x && typeof x.name === "string" && x.kind !== "todo")
           .map((x) => ({
             id: typeof x.id === "string" ? x.id : uid(),
-            kind: x.kind,
             name: x.name,
             notes: typeof x.notes === "string" ? x.notes : "",
             createdAt: typeof x.createdAt === "string" ? x.createdAt : new Date().toISOString(),
             completions: x.completions && typeof x.completions === "object" ? x.completions : {},
-            scheduled: x.scheduled && typeof x.scheduled === "object" ? x.scheduled : (x.kind === "todo" ? {} : undefined),
           }));
         const validTasks: Task[] = rawTasks
           .filter((x) => x && typeof x.title === "string" && typeof x.date === "string")
@@ -249,7 +233,7 @@ export default function Page() {
             done: !!x.done,
             createdAt: typeof x.createdAt === "string" ? x.createdAt : new Date().toISOString(),
           }));
-        if (!confirm(`Import ${validItems.length} items and ${validTasks.length} tasks? This will replace your current data.`)) return;
+        if (!confirm(`Import ${validItems.length} habits and ${validTasks.length} tasks? This will replace your current data.`)) return;
         setItems(validItems);
         setTasks(validTasks);
         setSelectedId(null);
@@ -260,13 +244,12 @@ export default function Page() {
     reader.readAsText(file);
   }
   function clearAll() {
-    if (!confirm("Erase all habits, to-dos, and tasks? This cannot be undone.")) return;
+    if (!confirm("Erase all habits and tasks? This cannot be undone.")) return;
     setItems([]); setTasks([]); setSelectedId(null); setOpenDay(null);
   }
 
   return (
     <div className="min-h-screen bg-ink-950 text-ink-100">
-      {/* Top bar */}
       <header className="sticky top-0 z-30 border-b border-ink-800 bg-ink-950/90 backdrop-blur">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between px-4 py-3 md:px-6">
           <div className="flex items-center gap-3">
@@ -282,7 +265,7 @@ export default function Page() {
             <div className="flex items-center gap-2">
               <div className="h-5 w-5 rounded-[3px] bg-moss-500" />
               <h1 className="text-[15px] font-semibold tracking-tight">Grid</h1>
-              <span className="hidden md:inline text-ink-400 text-[13px]">— habits, to-dos & daily tasks</span>
+              <span className="hidden md:inline text-ink-400 text-[13px]">— habits & daily tasks</span>
             </div>
           </div>
           <button
@@ -295,7 +278,6 @@ export default function Page() {
       </header>
 
       <div className="mx-auto flex max-w-[1400px] flex-col md:flex-row">
-        {/* Sidebar */}
         <aside
           className={[
             "md:sticky md:top-[57px] md:h-[calc(100vh-57px)] md:w-[320px] md:flex-none md:border-r md:border-ink-800",
@@ -304,25 +286,24 @@ export default function Page() {
           ].join(" ")}
         >
           <div className="flex h-full flex-col">
-            {/* Tabs */}
             <div className="flex gap-1 p-3">
-              {(["habit", "todo", "tasks"] as const).map((k) => {
+              {(["habit", "tasks"] as const).map((k) => {
                 const active = tab === k;
-                const count = k === "tasks" ? tasks.length : items.filter((i) => i.kind === k).length;
-                const label = k === "habit" ? "Habits" : k === "todo" ? "To-dos" : "Tasks";
+                const count = k === "tasks" ? tasks.length : items.length;
+                const label = k === "habit" ? "Habits" : "Tasks";
                 return (
                   <button
                     key={k}
                     onClick={() => { setTab(k); setSidebarOpen(false); }}
                     className={[
-                      "flex-1 rounded border px-2 py-1.5 text-[12.5px] font-medium transition",
+                      "flex-1 rounded border px-3 py-1.5 text-[13px] font-medium transition",
                       active
                         ? "border-moss-500/60 bg-moss-900/40 text-moss-400"
                         : "border-ink-700 text-ink-300 hover:bg-ink-800",
                     ].join(" ")}
                   >
                     {label}
-                    <span className="ml-1.5 font-mono text-[11px] text-ink-400">{count}</span>
+                    <span className="ml-2 font-mono text-[11px] text-ink-400">{count}</span>
                   </button>
                 );
               })}
@@ -337,7 +318,7 @@ export default function Page() {
                     <input
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      placeholder={tab === "habit" ? "e.g. Run 3 km" : "e.g. Read 20 pages"}
+                      placeholder="e.g. Run 3 km"
                       className="flex-1 rounded border border-ink-700 bg-ink-900 px-2.5 py-1.5 text-[13px] placeholder:text-ink-400 focus:border-moss-500 focus:outline-none"
                     />
                     <button
@@ -350,16 +331,15 @@ export default function Page() {
                   </form>
                 </div>
                 <div className="flex-1 overflow-y-auto px-2 pb-3">
-                  {filtered.length === 0 ? (
+                  {items.length === 0 ? (
                     <p className="px-2 py-6 text-center text-[13px] text-ink-400">
-                      No {tab === "habit" ? "habits" : "to-dos"} yet. Add one above.
+                      No habits yet. Add one above.
                     </p>
                   ) : (
                     <ul className="flex flex-col gap-1">
-                      {filtered.map((it) => {
+                      {items.map((it) => {
                         const active = selectedId === it.id;
                         const done = Object.keys(it.completions).length;
-                        const scheduled = Object.keys(it.scheduled || {}).length;
                         const editing = editingId === it.id;
                         return (
                           <li key={it.id}>
@@ -381,7 +361,7 @@ export default function Page() {
                                 <button onClick={() => { setSelectedId(it.id); setSidebarOpen(false); }} className="flex-1 min-w-0 text-left">
                                   <div className="truncate text-[13px] text-ink-100">{it.name}</div>
                                   <div className="font-mono text-[11px] text-ink-400">
-                                    {it.kind === "todo" ? `${done}/${scheduled || "—"} done` : `${done} day${done === 1 ? "" : "s"}`}
+                                    {done} day{done === 1 ? "" : "s"}
                                   </div>
                                 </button>
                               )}
@@ -420,15 +400,15 @@ export default function Page() {
               deleteTask={deleteTask}
             />
           ) : !selected ? (
-            <EmptyState tab={tab} />
+            <EmptyState />
           ) : (
-            <Detail
+            <HabitDetail
               item={selected}
               viewDate={viewDate}
               setViewDate={setViewDate}
               yearView={yearView}
               setYearView={setYearView}
-              onCycle={cycleDate}
+              onToggle={toggleDate}
               onUpdate={updateItem}
             />
           )}
@@ -459,7 +439,7 @@ export default function Page() {
                 <button onClick={clearAll} className="rounded border border-red-900/60 bg-red-950/40 px-3 py-1.5 text-[13px] text-red-300 hover:bg-red-950/80 transition">Erase all data</button>
               </section>
               <p className="pt-2 font-mono text-[11px] text-ink-400">
-                {items.length} items · {tasks.length} tasks · {items.reduce((n, i) => n + Object.keys(i.completions).length, 0)} completions stored locally
+                {items.length} habits · {tasks.length} tasks · {items.reduce((n, i) => n + Object.keys(i.completions).length, 0)} completions stored locally
               </p>
             </div>
           </div>
@@ -469,9 +449,9 @@ export default function Page() {
   );
 }
 
-// ========== Habits / To-dos (unchanged shape) ==========
+// ========== Habits ==========
 
-function EmptyState({ tab }: { tab: Kind }) {
+function EmptyState() {
   return (
     <div className="flex h-[calc(100vh-57px)] items-center justify-center p-8">
       <div className="max-w-sm text-center">
@@ -480,46 +460,40 @@ function EmptyState({ tab }: { tab: Kind }) {
             <div key={i} className="h-3 w-3 rounded-[2px]" style={{ background: [2, 5, 8, 9, 13, 16, 20, 23, 24, 27].includes(i) ? "#2fb344" : "#1d1d20" }} />
           ))}
         </div>
-        <h2 className="text-[15px] font-semibold text-ink-100">Pick {tab === "habit" ? "a habit" : "a to-do"} on the left</h2>
-        <p className="mt-1 text-[13px] text-ink-400">
-          {tab === "habit" ? "Or add a new one. Each square is a day you showed up." : "Or add a new one. Click days to plan, click again to mark done."}
-        </p>
+        <h2 className="text-[15px] font-semibold text-ink-100">Pick a habit on the left</h2>
+        <p className="mt-1 text-[13px] text-ink-400">Or add a new one. Each square is a day you showed up.</p>
       </div>
     </div>
   );
 }
 
-function Detail({
-  item, viewDate, setViewDate, yearView, setYearView, onCycle, onUpdate,
+function HabitDetail({
+  item, viewDate, setViewDate, yearView, setYearView, onToggle, onUpdate,
 }: {
   item: Item;
   viewDate: Date; setViewDate: (d: Date) => void;
   yearView: boolean; setYearView: (v: boolean) => void;
-  onCycle: (id: string, key: string) => void;
+  onToggle: (id: string, key: string) => void;
   onUpdate: (id: string, patch: Partial<Item>) => void;
 }) {
   const year = viewDate.getFullYear();
   const monthIdx = viewDate.getMonth();
   const todayKey = toKey(new Date());
-  const isTodo = item.kind === "todo";
 
   const monthStats = useMemo(() => {
     const total = daysInMonth(year, monthIdx);
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    let completed = 0, scheduled = 0, elapsed = 0;
+    let completed = 0, elapsed = 0;
     for (let d = 1; d <= total; d++) {
       const date = new Date(year, monthIdx, d);
       const key = toKey(date);
       if (item.completions[key]) completed++;
-      if (item.scheduled && item.scheduled[key]) scheduled++;
       if (date <= today) elapsed++;
     }
-    const habitDenom = elapsed > 0 ? elapsed : total;
-    const habitPct = Math.round((completed / habitDenom) * 100);
-    const todoDenom = scheduled || 1;
-    const todoPct = scheduled > 0 ? Math.round((completed / todoDenom) * 100) : 0;
-    return { total, completed, scheduled, elapsed, habitPct, todoPct };
-  }, [item.completions, item.scheduled, year, monthIdx]);
+    const denom = elapsed > 0 ? elapsed : total;
+    const pct = Math.round((completed / denom) * 100);
+    return { total, completed, elapsed, pct };
+  }, [item.completions, year, monthIdx]);
 
   const streak = useMemo(() => currentStreak(item.completions), [item.completions]);
   const allTime = useMemo(() => Object.keys(item.completions).length, [item.completions]);
@@ -539,7 +513,7 @@ function Detail({
     <div className="px-4 py-5 md:px-8 md:py-6">
       <div className="mb-5 flex flex-wrap items-baseline justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-ink-400">{isTodo ? "To-do" : "Habit"}</div>
+          <div className="text-[11px] font-medium uppercase tracking-wider text-ink-400">Habit</div>
           <h2 className="truncate text-[22px] font-semibold tracking-tight text-ink-100">{item.name}</h2>
         </div>
         <div className="inline-flex rounded border border-ink-700 p-0.5">
@@ -553,7 +527,7 @@ function Detail({
         <textarea
           value={notesDraft}
           onChange={(e) => setNotesDraft(e.target.value)}
-          placeholder={isTodo ? "Context, links, acceptance criteria…" : "Why this habit, cues, context…"}
+          placeholder="Why this habit, cues, context…"
           rows={2}
           className="w-full resize-y rounded border border-ink-800 bg-ink-900 px-3 py-2 text-[13px] text-ink-100 placeholder:text-ink-400 focus:border-moss-500 focus:outline-none"
         />
@@ -561,17 +535,8 @@ function Detail({
 
       <div className="mb-6 grid grid-cols-3 gap-2 md:gap-3">
         <Stat label="Current streak" value={streak} unit={streak === 1 ? "day" : "days"} accent />
-        {isTodo ? (
-          <Stat label={`Done / planned (${MONTH_NAMES[monthIdx]})`} value={monthStats.completed} unit={`of ${monthStats.scheduled}`} sub={monthStats.scheduled > 0 ? `${monthStats.todoPct}% of plan` : "nothing scheduled"} />
-        ) : (
-          <Stat label="Total completed" value={allTime} unit={allTime === 1 ? "day" : "days"} />
-        )}
-        <Stat
-          label={isTodo ? "% of plan this month" : "% this month"}
-          value={isTodo ? monthStats.todoPct : monthStats.habitPct}
-          unit="%"
-          sub={isTodo ? `${monthStats.completed}/${monthStats.scheduled || 0}` : `${monthStats.completed}/${monthStats.elapsed || monthStats.total}`}
-        />
+        <Stat label="Total completed" value={allTime} unit={allTime === 1 ? "day" : "days"} />
+        <Stat label="% this month" value={monthStats.pct} unit="%" sub={`${monthStats.completed}/${monthStats.elapsed || monthStats.total}`} />
       </div>
 
       <div className="mb-3 flex items-center justify-between">
@@ -594,23 +559,14 @@ function Detail({
       </div>
 
       {yearView ? (
-        <YearGrid year={year} item={item} todayKey={todayKey} onPickMonth={(m) => { setViewDate(new Date(year, m, 1)); setYearView(false); }} onCycle={(k) => onCycle(item.id, k)} />
+        <HabitYearGrid year={year} item={item} todayKey={todayKey} onPickMonth={(m) => { setViewDate(new Date(year, m, 1)); setYearView(false); }} onToggle={(k) => onToggle(item.id, k)} />
       ) : (
-        <MonthGrid year={year} monthIdx={monthIdx} item={item} todayKey={todayKey} onCycle={(k) => onCycle(item.id, k)} />
+        <HabitMonthGrid year={year} monthIdx={monthIdx} item={item} todayKey={todayKey} onToggle={(k) => onToggle(item.id, k)} />
       )}
 
       <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12px] text-ink-400">
-        {isTodo ? (
-          <>
-            <span>Click cycles: empty → planned → done → empty.</span>
-            <Legend swatch="empty" /><Legend swatch="planned" /><Legend swatch="done" />
-          </>
-        ) : (
-          <>
-            <span>Click a tile to toggle.</span>
-            <Legend swatch="empty" /><Legend swatch="done" />
-          </>
-        )}
+        <span>Click a tile to toggle.</span>
+        <Legend swatch="empty" /><Legend swatch="done" />
       </div>
     </div>
   );
@@ -626,10 +582,9 @@ function IconBtn({ onClick, label, dir }: { onClick: () => void; label: string; 
   );
 }
 
-function Legend({ swatch }: { swatch: "empty" | "planned" | "done" | "pending" | "partial" }) {
+function Legend({ swatch }: { swatch: "empty" | "done" | "pending" | "partial" }) {
   const map: Record<string, { cls: string; label: string }> = {
     empty:   { cls: "border-ink-700 bg-ink-850",         label: "empty" },
-    planned: { cls: "border-moss-500/60 bg-transparent", label: "planned" },
     done:    { cls: "border-moss-500/60 bg-moss-500",    label: "done" },
     pending: { cls: "border-moss-500/60 bg-moss-900/25", label: "pending" },
     partial: { cls: "border-moss-500/60 bg-moss-700",    label: "partial" },
@@ -658,18 +613,12 @@ function Stat({
   );
 }
 
-function tileState(item: Item, key: string): "done" | "planned" | "empty" {
-  if (item.completions[key]) return "done";
-  if (item.kind === "todo" && item.scheduled && item.scheduled[key]) return "planned";
-  return "empty";
-}
-
-function MonthGrid({
-  year, monthIdx, item, todayKey, onCycle,
+function HabitMonthGrid({
+  year, monthIdx, item, todayKey, onToggle,
 }: {
   year: number; monthIdx: number;
   item: Item; todayKey: string;
-  onCycle: (key: string) => void;
+  onToggle: (key: string) => void;
 }) {
   const total = daysInMonth(year, monthIdx);
   const leading = dowMondayIndexed(new Date(year, monthIdx, 1));
@@ -686,22 +635,19 @@ function MonthGrid({
       <div className="grid grid-cols-7 gap-1.5">
         {cells.map((c, i) => {
           if (!c) return <div key={i} className="aspect-square" />;
-          const state = tileState(item, c.key);
+          const done = !!item.completions[c.key];
           const isToday = c.key === todayKey;
           const isFuture = c.key > todayKey;
           const base = "group relative aspect-square rounded-[4px] border transition-all duration-150 flex flex-col items-start justify-between p-1.5 md:p-2 text-left";
-          const stateCls =
-            state === "done" ? "border-moss-500/60 bg-moss-500 text-ink-950 hover:brightness-110"
-            : state === "planned" ? "border-moss-500/60 bg-moss-900/25 text-moss-400 hover:bg-moss-900/40"
+          const stateCls = done
+            ? "border-moss-500/60 bg-moss-500 text-ink-950 hover:brightness-110"
             : "border-ink-800 bg-ink-850 text-ink-400 hover:border-ink-600 hover:bg-ink-800";
-          const ring = isToday && state === "empty" ? "ring-1 ring-moss-500/50" : "";
-          const future = isFuture && state === "empty" ? "opacity-70" : "";
-          const topLabelCls = state === "done" ? "text-ink-950/80" : state === "planned" ? "text-moss-400/80" : "text-ink-400";
-          const dayCls = state === "done" ? "text-ink-950" : state === "planned" ? "text-moss-400" : "text-ink-200";
+          const ring = isToday && !done ? "ring-1 ring-moss-500/50" : "";
+          const future = isFuture && !done ? "opacity-70" : "";
           return (
-            <button key={c.key} onClick={() => onCycle(c.key)} className={[base, stateCls, ring, future].join(" ")} aria-label={`${MONTH_NAMES[monthIdx]} ${c.day}, ${state}`} aria-pressed={state !== "empty"}>
-              <span className={`font-mono text-[10px] md:text-[11px] leading-none ${topLabelCls}`}>{MONTH_NAMES[monthIdx]}</span>
-              <span className={`font-mono text-[15px] md:text-[18px] font-semibold tabular-nums leading-none ${dayCls}`}>{pad(c.day)}</span>
+            <button key={c.key} onClick={() => onToggle(c.key)} className={[base, stateCls, ring, future].join(" ")} aria-label={`${MONTH_NAMES[monthIdx]} ${c.day}${done ? ", done" : ""}`} aria-pressed={done}>
+              <span className={`font-mono text-[10px] md:text-[11px] leading-none ${done ? "text-ink-950/80" : "text-ink-400"}`}>{MONTH_NAMES[monthIdx]}</span>
+              <span className={`font-mono text-[15px] md:text-[18px] font-semibold tabular-nums leading-none ${done ? "text-ink-950" : "text-ink-200"}`}>{pad(c.day)}</span>
             </button>
           );
         })}
@@ -710,29 +656,29 @@ function MonthGrid({
   );
 }
 
-function YearGrid({
-  year, item, todayKey, onPickMonth, onCycle,
+function HabitYearGrid({
+  year, item, todayKey, onPickMonth, onToggle,
 }: {
   year: number; item: Item; todayKey: string;
   onPickMonth: (m: number) => void;
-  onCycle: (key: string) => void;
+  onToggle: (key: string) => void;
 }) {
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
       {MONTH_NAMES.map((_, m) => (
-        <MiniMonth key={m} year={year} monthIdx={m} item={item} todayKey={todayKey} onHeaderClick={() => onPickMonth(m)} onCycle={onCycle} />
+        <HabitMiniMonth key={m} year={year} monthIdx={m} item={item} todayKey={todayKey} onHeaderClick={() => onPickMonth(m)} onToggle={onToggle} />
       ))}
     </div>
   );
 }
 
-function MiniMonth({
-  year, monthIdx, item, todayKey, onHeaderClick, onCycle,
+function HabitMiniMonth({
+  year, monthIdx, item, todayKey, onHeaderClick, onToggle,
 }: {
   year: number; monthIdx: number;
   item: Item; todayKey: string;
   onHeaderClick: () => void;
-  onCycle: (key: string) => void;
+  onToggle: (key: string) => void;
 }) {
   const total = daysInMonth(year, monthIdx);
   const leading = dowMondayIndexed(new Date(year, monthIdx, 1));
@@ -742,26 +688,24 @@ function MiniMonth({
   while (cells.length % 7 !== 0) cells.push(null);
 
   const done = cells.filter((c) => c && item.completions[c.key]).length;
-  const planned = item.kind === "todo" ? cells.filter((c) => c && item.scheduled && item.scheduled[c.key]).length : 0;
 
   return (
     <div className="rounded border border-ink-800 bg-ink-900 p-3">
       <button onClick={onHeaderClick} className="mb-2 flex w-full items-baseline justify-between text-left hover:text-moss-400 transition">
         <span className="text-[13px] font-semibold text-ink-100">{MONTH_NAMES[monthIdx]}</span>
-        <span className="font-mono text-[11px] text-ink-400">{item.kind === "todo" ? `${done}/${planned || "—"}` : `${done}/${total}`}</span>
+        <span className="font-mono text-[11px] text-ink-400">{done}/{total}</span>
       </button>
       <div className="grid grid-cols-7 gap-1">
         {cells.map((c, i) => {
           if (!c) return <div key={i} className="aspect-square" />;
-          const state = tileState(item, c.key);
+          const isDone = !!item.completions[c.key];
           const isToday = c.key === todayKey;
-          const cls =
-            state === "done" ? "border-moss-500/60 bg-moss-500"
-            : state === "planned" ? "border-moss-500/60 bg-moss-900/40"
+          const cls = isDone
+            ? "border-moss-500/60 bg-moss-500"
             : "border-ink-800 bg-ink-850 hover:border-ink-600";
-          const ring = isToday && state === "empty" ? "ring-1 ring-moss-500/50" : "";
+          const ring = isToday && !isDone ? "ring-1 ring-moss-500/50" : "";
           return (
-            <button key={c.key} onClick={() => onCycle(c.key)} className={`aspect-square rounded-[2px] border transition ${cls} ${ring}`} title={`${MONTH_NAMES[monthIdx]} ${c.day} — ${state}`} aria-label={`${MONTH_NAMES[monthIdx]} ${c.day}, ${state}`} aria-pressed={state !== "empty"} />
+            <button key={c.key} onClick={() => onToggle(c.key)} className={`aspect-square rounded-[2px] border transition ${cls} ${ring}`} title={`${MONTH_NAMES[monthIdx]} ${c.day}`} aria-label={`${MONTH_NAMES[monthIdx]} ${c.day}${isDone ? ", done" : ""}`} aria-pressed={isDone} />
           );
         })}
       </div>
@@ -772,7 +716,6 @@ function MiniMonth({
 // ========== Tasks ==========
 
 function TasksSidebar({ tasks, onOpenDay }: { tasks: Task[]; onOpenDay: (dayKey: string) => void }) {
-  // Upcoming + recent, grouped by date
   const groups = useMemo(() => {
     const todayKey = toKey(new Date());
     const byDate = new Map<string, Task[]>();
@@ -781,7 +724,6 @@ function TasksSidebar({ tasks, onOpenDay }: { tasks: Task[]; onOpenDay: (dayKey:
       byDate.get(t.date)!.push(t);
     }
     const sorted = [...byDate.keys()].sort();
-    // split: upcoming (>= today) ascending, recent (< today) descending
     const upcoming = sorted.filter((d) => d >= todayKey);
     const past = sorted.filter((d) => d < todayKey).reverse().slice(0, 10);
     return { upcoming, past, byDate };
@@ -848,7 +790,6 @@ function TasksView({
       if (!m.has(t.date)) m.set(t.date, []);
       m.get(t.date)!.push(t);
     }
-    // stable order inside a day: createdAt ascending
     for (const list of m.values()) list.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return m;
   }, [tasks]);
@@ -1131,7 +1072,6 @@ function DayPanel({
           <input
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { /* form handles */ } }}
             placeholder="New task title"
             className="w-full rounded border border-ink-700 bg-ink-850 px-3 py-2 text-[14px] placeholder:text-ink-400 focus:border-moss-500 focus:outline-none"
           />
