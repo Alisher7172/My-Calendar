@@ -340,10 +340,16 @@ export default function Page() {
                       {items.map((it) => {
                         const active = selectedId === it.id;
                         const done = Object.keys(it.completions).length;
+                        const doneToday = !!it.completions[toKey(new Date())];
                         const editing = editingId === it.id;
+                        const rowCls = active
+                          ? "border-ink-600 bg-ink-800"
+                          : doneToday
+                          ? "border-moss-500/40 bg-moss-900/20 hover:bg-moss-900/30"
+                          : "border-transparent hover:bg-ink-850";
                         return (
                           <li key={it.id}>
-                            <div className={["group flex items-center gap-2 rounded border px-2 py-2 transition", active ? "border-ink-600 bg-ink-800" : "border-transparent hover:bg-ink-850"].join(" ")}>
+                            <div className={`group flex items-center gap-2 rounded border px-2 py-2 transition ${rowCls}`}>
                               {editing ? (
                                 <form
                                   onSubmit={(e) => { e.preventDefault(); const n = editingName.trim(); if (n) updateItem(it.id, { name: n }); setEditingId(null); }}
